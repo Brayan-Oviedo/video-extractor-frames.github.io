@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Extractor Universal (Video 4K y GIF)</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #f4f4f9;
+            color: #333;
+            max-width: 600px;
+            margin: 40px auto;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            background: white;
+        }
+        h2 { color: #2c3e50; }
+        .form-group { margin-bottom: 20px; }
+        label { font-weight: bold; display: block; margin-bottom: 8px; }
+        input[type="text"], input[type="number"], input[type="file"] {
+            width: 100%;
+            padding: 10px;
+            box-sizing: border-box;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+        }
+        button {
+            background-color: #8e44ad;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            font-size: 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            width: 100%;
+        }
+        button:hover { background-color: #732d91; }
+        button:disabled { background-color: #bdc3c7; cursor: not-allowed; }
+        #status {
+            margin-top: 20px;
+            padding: 10px;
+            background-color: #e8f8f5;
+            color: #16a085;
+            border-radius: 4px;
+            display: none;
+        }
+        .note {
+            font-size: 12px;
+            color: #7f8c8d;
+            margin-top: 5px;
+        }
+    </style>
+</head>
+<body>
+
+    <h2>Extractor de Frames (Video & GIF)</h2>
+    
+    <div class="form-group">
+        <label for="mediaInput">Selecciona tu archivo (Video o GIF):</label>
+        <input type="file" id="mediaInput" accept="video/*, image/gif">
+    </div>
+
+    <div class="form-group">
+        <label for="intervalo">Intervalo de extracción (solo para videos):</label>
+        <input type="number" id="intervalo" value="2" min="0.1" step="0.1">
+        <div class="note">*Si subes un GIF, se extraerán todos los fotogramas automáticamente.</div>
+    </div>
+
+    <div class="form-group">
+        <label for="prefijo">Prefijo del nombre:</label>
+        <input type="text" id="prefijo" value="frame_" placeholder="Ej: frame_">
+    </div>
+
+    <button id="procesarBtn" onclick="procesarArchivo()">Extraer y Descargar ZIP</button>
+
+    <div id="status">Procesando...</div>
+
+    <script>
+        async function procesarArchivo() {
+            const inputMedia = document.getElementById('mediaInput');
+            const statusDiv = document.getElementById('status');
+            const btn = document.getElementById('procesarBtn');
+            const prefijo = document.getElementById('prefijo').value;
+
+            if (!inputMedia.files[0]) {
+                alert("Por favor, selecciona un video o un GIF.");
+                return;
+            }
+
+            const archivo = inputMedia.files[0];
+            const esGIF = archivo.type === 'image/gif';
+
+            btn.disabled = true;
+            statusDiv.style.display = 'block';
+            statusDiv.style.color = '#16a085';
+            statusDiv.style.backgroundColor = '#e8f8f5';
+            statusDiv.innerText = 'Iniciando procesamiento...';
+
+            const zip = new JSZip();
+
+            try {
+                if (esGIF) {
+                    await procesarCapaPorCapaGIF(archivo, zip, prefijo, statusDiv);
+                } else {
+                    const intervalo = parseFloat(document.getElementById('intervalo').value);
+                    await procesarLineaDeTiempoVideo(archivo, zip, prefijo, intervalo, statusDiv);
+                }
+
+                statusDiv.innerText = 'Empaquetando archivo ZIP (esto puede tardar unos segundos)...';
+
+                const contenidoZip = await zip.generateAsync({ type: "blob" });
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(contenidoZip);
+                link.download = "frames_extraidos.zip";
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+
+                statusDiv.innerText = '¡Proceso completado exitosamente!';
+
+            } catch (error) {
+                console.error(error);
+                statusDiv.innerText = `Error: ${error.message}`;
+                statusDiv.style.color = 'red';
+                statusDiv.style.backgroundColor = '#fdedec';
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        // Lógica exclusiva para GIFs utilizando ImageDecoder API
+        async function procesarCapaPorCapaGIF(archivo, zip, prefijo, statusDiv) {
+            if (!('ImageDecoder' in window)) {
+                throw new Error("Tu navegador no soporta la extracción de GIFs. Usa Google Chrome, Edge o Brave.");
+            }
+
+            statusDiv.innerText = 'Decodificando GIF...';
+            
+            const decoder = new ImageDecoder({ type: 'image/gif', data: archivo.stream() });
+            await decoder.tracks.ready;
+            
+            const frameCount = decoder.tracks.selectedTrack.frameCount;
+            
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            let canvasConfigurado = false;
+
+            for (let i = 0; i < frameCount; i++) {
+                statusDiv.innerText = `Extrayendo frame ${i + 1} de ${frameCount} del GIF...`;
+                
+                const frame = await decoder.decode({ frameIndex: i });
+                
+                if (!canvasConfigurado) {
+                    canvas.width = frame.image.displayWidth;
+                    canvas.height = frame.image.displayHeight;
+                    canvasConfigurado = true;
+                }
+
+                // Limpiar canvas para evitar fantasmas si el GIF tiene transparencias complejas
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(frame.image, 0, 0);
+
+                const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.90));
+                
+                const numero = String(i + 1).padStart(4, '0');
+                zip.file(`${prefijo}${numero}.jpg`, blob);
+
+                frame.image.close(); // Liberar memoria del fotograma
+            }
+        }
+
+        // Lógica exclusiva para Videos utilizando Canvas oculto
+        async function procesarLineaDeTiempoVideo(archivo, zip, prefijo, intervalo, statusDiv) {
+            const videoURL = URL.createObjectURL(archivo);
+            const videoElement = document.createElement('video');
+            videoElement.src = videoURL;
+            videoElement.muted = true;
+
+            await new Promise(resolve => { videoElement.onloadedmetadata = () => resolve(); });
+
+            const duracion = videoElement.duration;
+            const canvas = document.createElement('canvas');
+            canvas.width = videoElement.videoWidth;
+            canvas.height = videoElement.videoHeight;
+            const ctx = canvas.getContext('2d');
+
+            let currentTime = 0;
+            let frameIndex = 1;
+
+            while (currentTime <= duracion) {
+                statusDiv.innerText = `Extrayendo frame en el segundo ${currentTime.toFixed(1)} de ${duracion.toFixed(1)}...`;
+                
+                videoElement.currentTime = currentTime;
+                await new Promise(resolve => { videoElement.onseeked = () => resolve(); });
+
+                ctx.drawImage(videoElement, 0, 0, canvas.width, canvas.height);
+
+                const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.90));
+                
+                const numero = String(frameIndex).padStart(4, '0');
+                zip.file(`${prefijo}${numero}.jpg`, blob);
+
+                currentTime += intervalo;
+                frameIndex++;
+            }
+            URL.revokeObjectURL(videoURL);
+        }
+    </script>
+</body>
+</html>
